@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": false, "outDir": "docs/lib", "rootDir": "src", "types": [], "lib": ["ES2023", "DOM"] },
+  "include": ["src/shop.ts", "src/time.ts", "src/faq.ts", "src/messages.ts", "src/types.ts"]
+}
