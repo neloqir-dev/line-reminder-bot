@@ -105,13 +105,13 @@ AI で答える形にもできますが、この見本では AI は使ってい�
 
 Messaging API のリファレンスのページ（`/en/reference/messaging-api/`）は、ページを読む道具では中身を取り出せなかったため、同じ内容を LINE が公開している OpenAPI のファイルで確かめました。
 
-## テストの結果（2026-12-07）
+## テストの結果（2026-12-28）
 
 | 確かめたこと | 道具 | 結果 |
 | --- | --- | --- |
 | 型 | `tsc --noEmit`（strict） | 通過 |
 | lint | ESLint ＋ typescript-eslint | 通過 |
-| 署名・受け口・イベントの扱い・お知らせ・保存の期限・送る形・手元の HTTP サーバー | Vitest（`npm test`） | 56件 通過 |
+| 署名・受け口・イベントの扱い・お知らせ・保存の期限・送る形・手元の HTTP サーバー | Vitest（`npm test`） | 59件 通過 |
 
 テストは本物の LINE に送りません。送る部分は「記録するだけ」の代役か、通信の代わりの関数で確かめています。
 
@@ -146,7 +146,7 @@ flowchart LR
 | 部品 | ファイル | 役目 |
 | --- | --- | --- |
 | 署名 | `src/signature.ts` | HMAC-SHA256 と Base64、長さを先に比べてから一定時間で比べる |
-| 受け口 | `src/webhook.ts` | `POST /webhook`、1MB まで、署名 → 形 → 200 → 処理 |
+| 受け口 | `src/webhook.ts` | `POST /webhook`、1MB まで、署名 → 形 → 200 → 処理。途中で切れた通信は、その通信だけを閉じる |
 | イベント | `src/bot.ts` | follow・unfollow・文字・postback への応え方 |
 | 前日のお知らせ | `src/reminder.ts` | 送る相手の選び方、送る時間帯、送り直しの鍵 |
 | 送る | `src/lineClient.ts` | `RecordingLineClient`（記録だけ・既定）と `HttpLineClient`（本物） |
