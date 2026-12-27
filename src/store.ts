@@ -1,5 +1,6 @@
 // 保存するもの（SQLite。Node の node:sqlite を使う）。
 // 何を持ち、いつ消すかは README の「個人の情報」に書いている。
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import type { ReminderTarget } from './messages.js'
 
@@ -65,7 +66,22 @@ create table if not exists processed_events (
   webhook_event_id text primary key,
   received_at text not null
 );
+-- 番号のまちがい（当てずっぽうを止めるため。LINE のユーザー ID はそのまま持たず、元に戻せない形にする）
+create table if not exists link_failures (
+  user_hash text not null,
+  failed_at text not null
+);
+create index if not exists link_failures_user on link_failures (user_hash);
 `
+
+/** 番号をまちがえてよい回数と、数える時間 */
+const LINK_FAILURE_LIMIT = 5
+const LINK_FAILURE_WINDOW_MS = 60 * 60 * 1000
+
+/** 別の処理（お知らせ・削除）が書きこんでいる間、待つ長さ */
+const BUSY_TIMEOUT_MS = 5000
+
+const hashUser = (lineUserId: string) => createHash('sha256').update(lineUserId).digest('hex')
 
 type Row = Record<string, unknown>
 
@@ -98,7 +114,7 @@ export class Store {
   private readonly db: DatabaseSync
 
   constructor(path = ':memory:') {
-    this.db = new DatabaseSync(path)
+    this.db = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS })
     this.db.exec(SCHEMA)
   }
 
@@ -136,8 +152,31 @@ export class Store {
     return row ? toBooking(row) : null
   }
 
-  linkBooking(id: string, lineUserId: string, now: Date): void {
-    this.db.prepare('update bookings set line_user_id = ?, linked_at = ? where id = ?').run(lineUserId, now.toISOString(), id)
+  /** 予約と LINE をつなぐ。すでにほかの人とつながっていれば、変えずに false */
+  linkBooking(id: string, lineUserId: string, now: Date): boolean {
+    const r = this.db
+      .prepare('update bookings set line_user_id = ?, linked_at = ? where id = ? and (line_user_id is null or line_user_id = ?)')
+      .run(lineUserId, now.toISOString(), id, lineUserId)
+    return Number(r.changes) === 1
+  }
+
+  /** 番号のまちがいを1回数える。時間を過ぎた分は、ここで消す */
+  addLinkFailure(lineUserId: string, now: Date): void {
+    this.purgeLinkFailures(now)
+    this.db.prepare('insert into link_failures (user_hash, failed_at) values (?, ?)').run(hashUser(lineUserId), now.toISOString())
+  }
+
+  /** 番号のまちがいが続いていて、いまは受け付けないか */
+  isLinkLocked(lineUserId: string, now: Date): boolean {
+    const since = new Date(now.getTime() - LINK_FAILURE_WINDOW_MS).toISOString()
+    const row = this.db
+      .prepare('select count(*) as n from link_failures where user_hash = ? and failed_at >= ?')
+      .get(hashUser(lineUserId), since) as Row
+    return Number(row.n) >= LINK_FAILURE_LIMIT
+  }
+
+  private purgeLinkFailures(now: Date): void {
+    this.db.prepare('delete from link_failures where failed_at < ?').run(new Date(now.getTime() - LINK_FAILURE_WINDOW_MS).toISOString())
   }
 
   /** 「お知らせ停止」：この人の予約すべての同意を取り下げる */
@@ -169,6 +208,11 @@ export class Store {
       .prepare('update bookings set change_requested_at = ? where id = ? and change_requested_at is null')
       .run(now.toISOString(), id)
     return Number(r.changes) === 1
+  }
+
+  /** 店への通知に失敗したとき、希望の記録を戻す（もう一度押せば、また通知する） */
+  clearChangeRequested(id: string): void {
+    this.db.prepare('update bookings set change_requested_at = null where id = ?').run(id)
   }
 
   // ---- 友だち ----
@@ -228,12 +272,14 @@ export class Store {
    *  ・予約（名前・メニュー・日時・LINE のユーザー ID）… 予約の日から30日
    *  ・質問 … 受けてから30日
    *  ・Webhook の重複の記録 … 7日
-   *  ・友だちの記録 … 予約とのつながりが無くなってから30日
+   *  ・友だちの記録 … 友だちになった日（番号をつないだら、その日）から30日たち、つながった予約が無いもの
+   *  ・番号のまちがいの記録 … 1時間
    */
   purge(now: Date, keepDays = 30): { bookings: number; inquiries: number; events: number; friends: number } {
     const day = 24 * 60 * 60 * 1000
     const cutoff = new Date(now.getTime() - keepDays * day).toISOString()
     const eventCutoff = new Date(now.getTime() - 7 * day).toISOString()
+    this.purgeLinkFailures(now)
     const bookings = this.db.prepare('delete from bookings where starts_at < ?').run(cutoff).changes
     const inquiries = this.db.prepare('delete from inquiries where created_at < ?').run(cutoff).changes
     const events = this.db.prepare('delete from processed_events where received_at < ?').run(eventCutoff).changes

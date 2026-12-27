@@ -9,7 +9,7 @@ import { handleEvent, type WebhookEvent } from './bot.js'
 import { loadConfig, makeClients } from './config.js'
 import { RecordingLineClient } from './lineClient.js'
 import { RecordingNotifier } from './notifier.js'
-import { runReminders } from './reminder.js'
+import { reminderOptionsFor, runReminders } from './reminder.js'
 import { seed } from './seed.js'
 import { Store } from './store.js'
 import { createWebhookServer } from './webhook.js'
@@ -76,9 +76,12 @@ async function main(): Promise<void> {
       return
     }
     case 'remind': {
-      const r = await runReminders(store, line, new Date())
+      const r = await runReminders(store, line, new Date(), reminderOptionsFor(config.sendMode))
       console.log(`送った ${r.sent.length} 件・失敗 ${r.failed.length} 件${r.skipped ? '（送る時間帯の外）' : ''}`)
-      if (line instanceof RecordingLineClient) for (const c of line.calls) console.log(JSON.stringify(c))
+      if (line instanceof RecordingLineClient) {
+        for (const c of line.calls) console.log(JSON.stringify(c))
+        console.log('記録だけなので、送った印は付けていません（本物に切りかえると、送られます）')
+      }
       if (r.failed.length > 0) process.exitCode = 1
       return
     }

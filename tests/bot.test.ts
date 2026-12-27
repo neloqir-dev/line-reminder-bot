@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { handleEvent } from '../src/bot.js'
 import { REPLIES } from '../src/messages.js'
-import { ev, OTHER, say, setup, USER } from './helpers.js'
+import { ev, NOW, OTHER, say, setup, USER } from './helpers.js'
 
 async function linked() {
   const ctx = setup()
@@ -42,7 +42,7 @@ describe('友だちと、予約とのつなぎ', () => {
 
   it('知らない番号には「見つかりません」', async () => {
     const { deps, line } = setup()
-    await handleEvent(say('ZZZZZZ'), deps)
+    await handleEvent(say('ZZ9ZZZ'), deps)
     expect(line.calls[0]?.messages).toEqual([REPLIES.linkNotFound])
   })
 
@@ -150,5 +150,113 @@ describe('受け付けないイベント', () => {
     await handleEvent(ev({ source: { type: 'group', userId: USER } }), deps)
     await handleEvent(ev({ type: 'follow', mode: 'standby' }), deps)
     expect(line.calls).toHaveLength(0)
+  })
+})
+
+describe('店への通知に失敗したとき', () => {
+  it('変更の希望：お客様に失敗を伝え、もう一度押せば店に届く', async () => {
+    const { deps, line, notifier } = await linked()
+    const press = () => ev({ type: 'postback', postback: { data: 'a=change&b=bk-001' } })
+    const broken = { ...deps, notifier: { notify: async () => { throw new Error('通信の失敗') } } }
+    await expect(handleEvent(press(), broken)).rejects.toThrow()
+    expect(line.calls.map((c) => c.messages)).toEqual([[REPLIES.notifyFailed]])
+    await handleEvent(press(), deps)
+    expect(notifier.notices).toHaveLength(1)
+    expect(line.calls.at(-1)?.messages).toEqual([REPLIES.change])
+  })
+
+  it('質問：「折り返します」とは言わず、失敗を伝える。質問の文は残る', async () => {
+    const { deps, line, store } = await linked()
+    const broken = { ...deps, notifier: { notify: async () => { throw new Error('通信の失敗') } } }
+    await expect(handleEvent(say('ペットは大丈夫？'), broken)).rejects.toThrow()
+    expect(line.calls.map((c) => c.messages)).toEqual([[REPLIES.notifyFailed]])
+    expect(store.inquiries()).toHaveLength(1)
+  })
+})
+
+describe('文で送られた取り消し・変更の希望', () => {
+  it('決まりの説明だけで終わらせず、店に通知する', async () => {
+    const { deps, line, notifier } = await linked()
+    await handleEvent(say('明日の予約をキャンセルしたいです'), deps)
+    expect(notifier.notices).toEqual(['【折り返しの要る質問】山田 花子 様：「明日の予約をキャンセルしたいです」'])
+    expect(line.calls[0]?.messages).toEqual([REPLIES.bookingChange])
+  })
+
+  it('キャンセル料をたずねただけなら、店には通知しない', async () => {
+    const { deps, notifier } = await linked()
+    await handleEvent(say('キャンセル料はかかりますか'), deps)
+    expect(notifier.notices).toHaveLength(0)
+  })
+})
+
+describe('番号の守り', () => {
+  it('つなぎ終わった番号を別の人が送っても、つなぎ変わらない。本人がもう一度送るのはよい', async () => {
+    const { deps, line, store } = await linked()
+    await handleEvent(say('SB7K2Q', OTHER), deps)
+    expect(store.getBooking('bk-001')?.lineUserId).toBe(USER)
+    expect(line.calls.at(-1)?.messages).toEqual([REPLIES.linkTaken])
+    await handleEvent(say('SB7K2Q'), deps)
+    expect(lastText(line.calls)).toContain('つなぎました')
+  })
+
+  it('まちがいが5回続くと、正しい番号でもしばらく受け付けない。ブロックして入れ直しても同じ。1時間で戻る', async () => {
+    const { deps, line, store } = setup()
+    for (let i = 0; i < 5; i++) await handleEvent(say(`QQ000${i}`), deps)
+    await handleEvent(ev({ type: 'unfollow' }), deps)
+    await handleEvent(ev({ type: 'follow' }), deps)
+    await handleEvent(say('SB7K2Q'), deps)
+    expect(line.calls.at(-1)?.messages).toEqual([REPLIES.linkLocked])
+    expect(store.getBooking('bk-001')?.lineUserId).toBeNull()
+    // ほかの人は、止まらない
+    await handleEvent(say('SB8P3D', OTHER), deps)
+    expect(store.getBooking('bk-003')?.lineUserId).toBe(OTHER)
+    const later = { ...deps, now: () => new Date(NOW.getTime() + 61 * 60_000) }
+    await handleEvent(say('SB7K2Q'), later)
+    expect(store.getBooking('bk-001')?.lineUserId).toBe(USER)
+  })
+
+  it.each(['thanks', '123456'])('「%s」は番号とまちがえず、質問として店に回す', async (word) => {
+    const { deps, line, notifier } = setup()
+    await handleEvent(say(word), deps)
+    expect(line.calls[0]?.messages).toEqual([REPLIES.unknownQuestion])
+    expect(notifier.notices).toHaveLength(1)
+  })
+})
+
+describe('お知らせが届かないときは、「送ります」と言わない', () => {
+  const at = async (iso: string) => {
+    const { deps, line, store } = setup()
+    await handleEvent(say('SB7K2Q'), { ...deps, now: () => new Date(iso) })
+    return { reply: lastText(line.calls), linkedTo: store.getBooking('bk-001')?.lineUserId }
+  }
+
+  it('前日の朝なら送ると答え、前日の夜と当日は、届かないことがあると答える', async () => {
+    expect((await at('2026-12-07T10:00:00+09:00')).reply).toContain('前日にお知らせを送ります')
+    for (const iso of ['2026-12-07T20:00:00+09:00', '2026-12-08T09:00:00+09:00']) {
+      const r = await at(iso)
+      expect(r.reply, iso).toContain('届かないことがあります')
+      expect(r.linkedTo, iso).toBe(USER)
+    }
+  })
+
+  it('終わった予約は、つながない', async () => {
+    const r = await at('2026-12-08T21:00:00+09:00')
+    expect(r.reply).toContain('過ぎています')
+    expect(r.linkedTo).toBeNull()
+  })
+})
+
+describe('止める・ブロックする', () => {
+  it('「お知らせ停止しないでください」では止めない', async () => {
+    const { deps, store } = await linked()
+    await handleEvent(say('お知らせ停止しないでください'), deps)
+    expect(store.getBooking('bk-001')?.reminderConsent).toBe(true)
+  })
+
+  it('待機中（standby）にブロックされても、つながりを消す', async () => {
+    const { deps, store } = await linked()
+    await handleEvent(ev({ type: 'unfollow', mode: 'standby' }), deps)
+    expect(store.isFriend(USER)).toBe(false)
+    expect(store.getBooking('bk-001')?.lineUserId).toBeNull()
   })
 })

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { handleEvent } from '../src/bot.js'
 import type { LineClient } from '../src/lineClient.js'
-import { retryKeyFor, runReminders } from '../src/reminder.js'
+import { reminderOptionsFor, retryKeyFor, runReminders } from '../src/reminder.js'
 import { ev, NOW, OTHER, say, setup, USER } from './helpers.js'
 
 async function friendsLinked() {
@@ -68,6 +68,13 @@ describe('前日のお知らせ', () => {
     expect((await runReminders(store, flaky, NOW)).sent).toEqual(['bk-001'])
     expect(keys[0]).toBe(keys[1])
     expect(line.calls).toHaveLength(0)
+  })
+
+  it('記録だけの試しでは印を付けず、本物に切りかえたら送る', async () => {
+    const { store, line } = await friendsLinked()
+    expect((await runReminders(store, line, NOW, reminderOptionsFor('record'))).sent).toEqual(['bk-001'])
+    expect((await runReminders(store, line, NOW, reminderOptionsFor('line'))).sent).toEqual(['bk-001'])
+    expect((await runReminders(store, line, NOW, reminderOptionsFor('line'))).sent).toEqual([])
   })
 
   it('送り直しの鍵は UUID の形で、予約ごとに決まる', () => {

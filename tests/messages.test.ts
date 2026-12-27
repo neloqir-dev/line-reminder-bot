@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { answerFaq } from '../src/faq.js'
+import { answerFaq, isBookingChangeRequest, isStopRequest } from '../src/faq.js'
 import { parsePostbackData, postbackData, reminderMessage } from '../src/messages.js'
 import { formatSlot } from '../src/time.js'
 
@@ -39,7 +39,10 @@ describe('よくある質問', () => {
     ['ｱｸｾｽ', 'place'],
     ['車で行っても大丈夫？', 'parking'],
     ['キャンセル料はかかりますか', 'cancel'],
-    ['予約を取り消したい', 'cancel'],
+    ['キャンセル', 'cancel'],
+    ['駐車場の場所を教えて', 'parking'],
+    ['明日はやっていますか', 'hours'],
+    ['お店はどこですか', 'place'],
   ])('「%s」→ %s', (q, id) => {
     expect(answerFaq(q)?.id).toBe(id)
   })
@@ -47,5 +50,28 @@ describe('よくある質問', () => {
   it('当てはまらないものは null（店から折り返す）', () => {
     expect(answerFaq('ペットを連れて行ってもいいですか')).toBeNull()
     expect(answerFaq('   ')).toBeNull()
+  })
+})
+
+describe('言葉の見分け', () => {
+  it.each(['子どもの施術はやっていますか', '腰のどこが悪いのか知りたい', '明日の予約は何時ですか', '車で事故にあったので遅れます', '電車で行きます'])(
+    '「%s」には、見当ちがいの答えを返さない',
+    (q) => expect(answerFaq(q)).toBeNull(),
+  )
+
+  it.each(['予約を取り消したい', '明日行けなくなったので取り消してください', '明日の予約をキャンセルできますか', 'キャンセルお願いします', 'キャンセルしたいけど料金はかかりますか', '予約を11時に変更したいです'])(
+    '「%s」は、取り消し・変更の希望',
+    (q) => expect(isBookingChangeRequest(q)).toBe(true),
+  )
+
+  it.each(['キャンセル', 'キャンセル料はかかりますか', 'キャンセル料を知りたいです', 'キャンセルの決まりを教えてください', '営業時間は？'])(
+    '「%s」は、希望ではない',
+    (q) => expect(isBookingChangeRequest(q)).toBe(false),
+  )
+
+  it('「お知らせ停止」は止め、「停止しないで」は止めない', () => {
+    expect(isStopRequest('お知らせ停止')).toBe(true)
+    expect(isStopRequest('お知らせ停止してください')).toBe(true)
+    expect(isStopRequest('お知らせ停止しないでください')).toBe(false)
   })
 })

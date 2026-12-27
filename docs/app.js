@@ -1,6 +1,6 @@
 // ブラウザの中だけで流れを再現する。文とメッセージの形は、本体と同じ部品（lib/ は src/ から書き出したもの）を使う。
-import { answerFaq, FAQ_MENU_TEXT } from './lib/faq.js'
-import { changeRequestNotice, parsePostbackData, questionNotice, reminderMessage, REPLIES } from './lib/messages.js'
+import { answerFaq, FAQ_MENU_TEXT, isBookingChangeRequest, isStopRequest } from './lib/faq.js'
+import { changeRequestNotice, linkedReply, parsePostbackData, questionNotice, reminderMessage, REPLIES } from './lib/messages.js'
 import { addDays, inShop } from './lib/time.js'
 
 const chat = document.getElementById('chat')
@@ -19,7 +19,7 @@ const booking = {
 
 let state
 function reset() {
-  state = { reminded: false, changeRequested: false, notices: [] }
+  state = { reminded: false, stopped: false, changeRequested: false, notices: [] }
   chat.replaceChildren()
   notices.replaceChildren(el('li', 'empty', 'まだありません'))
   noticeCount.textContent = '0'
@@ -27,13 +27,7 @@ function reset() {
   document.getElementById('send-reminder').disabled = false
   botText(REPLIES.greeting.text, '（友だちに入れたとき）')
   userText('SB7K2Q')
-  botText(`ご予約（${slotText()}〜「${booking.menuName}」）と LINE をつなぎました。前日にお知らせを送ります。止めたいときは「お知らせ停止」と送ってください。`)
-}
-
-function slotText() {
-  const { day, hour, minute, weekday } = inShop(new Date(booking.startsAt))
-  const [, m, d] = day.split('-')
-  return `${Number(m)}/${Number(d)}（${'日月火水木金土'[weekday]}）${hour}:${String(minute).padStart(2, '0')}`
+  botText(linkedReply(booking).text)
 }
 
 function el(tag, className, text) {
@@ -84,6 +78,14 @@ function sendReminder() {
   if (state.reminded) return
   state.reminded = true
   document.getElementById('send-reminder').disabled = true
+  if (state.stopped) {
+    // 本体と同じ：お知らせを止めた人には送らない
+    const skipped = el('li', 'msg bot')
+    skipped.append(el('span', 'meta', '前日 10:00（定期の処理）：お知らせを止めているので、送りません'))
+    chat.append(skipped)
+    scroll()
+    return
+  }
   const message = reminderMessage(booking)
   showPayload('POST /v2/bot/message/push', { to: 'U…（お客様の LINE のユーザー ID）', messages: [message] })
 
@@ -119,6 +121,14 @@ function ask(text) {
   const t = text.trim()
   if (!t) return
   userText(t)
+  if (isStopRequest(t)) {
+    state.stopped = true
+    return reply(REPLIES.stopped)
+  }
+  if (isBookingChangeRequest(t)) {
+    notify(questionNotice(t, booking.customerName))
+    return reply(REPLIES.bookingChange)
+  }
   const faq = answerFaq(t)
   if (faq) return reply({ type: 'text', text: faq.answer })
   notify(questionNotice(t, booking.customerName))

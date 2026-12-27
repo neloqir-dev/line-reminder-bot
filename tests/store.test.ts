@@ -1,5 +1,10 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Worker } from 'node:worker_threads'
 import { describe, expect, it } from 'vitest'
 import { handleEvent } from '../src/bot.js'
+import { Store } from '../src/store.js'
 import { ev, NOW, say, setup, USER } from './helpers.js'
 
 const days = (n: number) => new Date(NOW.getTime() + n * 86400_000)
@@ -24,7 +29,7 @@ describe('保存の期限と消し方', () => {
     expect(store.inquiries()).toHaveLength(0)
   })
 
-  it('友だちの記録は、予約とのつながりが無くなって30日で消える', async () => {
+  it('友だちの記録は、30日たち、つながった予約が無ければ消える', async () => {
     const { deps, store } = setup()
     await handleEvent(ev({ type: 'follow' }), deps)
     await handleEvent(say('SB7K2Q'), deps)
@@ -47,5 +52,33 @@ describe('保存の期限と消し方', () => {
     await handleEvent(ev({ type: 'unfollow' }), deps)
     expect(store.inquiries()).toHaveLength(1)
     expect(store.inquiries()[0]?.customerName).toBeNull()
+  })
+})
+
+describe('保存先が使用中のとき', () => {
+  it('別の処理が書きこみ終わるまで待ち、取りこぼさない', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'line-bot-'))
+    const path = join(dir, 'bot.sqlite')
+    const store = new Store(path)
+    // 別のスレッドで、書きこみの鍵を 0.3 秒つかむ
+    const worker = new Worker(
+      `const { workerData, parentPort } = require('node:worker_threads')
+       const db = new (require('node:sqlite').DatabaseSync)(workerData)
+       db.exec('begin immediate')
+       parentPort.postMessage('locked')
+       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+       db.exec('commit')
+       db.close()`,
+      { eval: true, workerData: path },
+    )
+    const exited = new Promise((r) => worker.once('exit', r))
+    try {
+      await new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject) })
+      expect(store.claimEvent('e1', NOW)).toBe(true)
+    } finally {
+      await exited
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

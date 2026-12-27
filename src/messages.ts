@@ -46,9 +46,14 @@ export function reminderMessage(b: ReminderTarget): ConfirmTemplateMessage {
 }
 
 export const REPLIES = {
-  keep: text('ありがとうございます。明日お待ちしています。'),
+  keep: text('ありがとうございます。ご予約の日時にお待ちしています。'),
   change: text('変更のご希望を受け付けました。お店から折り返しご連絡します。日時の変更は、まだ決まっていません。'),
   changeAgain: text('変更のご希望は受け付けています。お店からのご連絡をお待ちください。'),
+  /** 店への通知に失敗したとき。受け付けたと言わない */
+  notifyFailed: text('申し訳ありません。お店への連絡がうまくいきませんでした。少したってからもう一度送っていただくか、お店にお電話ください。'),
+  bookingChange: text(
+    `取り消し・変更のご希望を、お店に伝えました。まだ決まっていません。お店から折り返しご連絡します。\n${SHOP.cancelPolicy}`,
+  ),
   unknownBooking: text('このご予約を確かめられませんでした。お手数ですが、お店にお電話ください。'),
   unknownQuestion: text('ご質問ありがとうございます。担当が確かめて、お店から折り返します。'),
   greeting: text(
@@ -56,12 +61,19 @@ export const REPLIES = {
   ),
   linkNoConsent: text('このご予約は、LINE でのお知らせを希望されていません。お知らせを受けたいときは、お店にお伝えください。'),
   linkNotFound: text('番号が見つかりませんでした。ご予約のときにお渡しした番号をお確かめください。'),
+  linkTaken: text('この番号は、すでにほかの LINE とつながっています。お心当たりがないときは、お店にお電話ください。'),
+  linkPast: text('このご予約の日時は過ぎています。番号をお確かめいただくか、お店にお問い合わせください。'),
+  linkLocked: text('番号のまちがいが続いたため、しばらく受け付けられません。1時間ほどたってから送っていただくか、お店にお電話ください。'),
   stopped: text('前日のお知らせを止めました。また受けたいときは、お店にお伝えください。'),
 } as const
 
-export function linkedReply(b: ReminderTarget): TextMessage {
+/** reminderComing が false：前日のお知らせの時間を過ぎている。「送ります」とは言わない */
+export function linkedReply(b: ReminderTarget, reminderComing = true): TextMessage {
+  const linked = `ご予約（${formatSlot(b.startsAt)}〜「${b.menuName}」）と LINE をつなぎました。`
   return text(
-    `ご予約（${formatSlot(b.startsAt)}〜「${b.menuName}」）と LINE をつなぎました。前日にお知らせを送ります。止めたいときは「お知らせ停止」と送ってください。`,
+    reminderComing
+      ? `${linked}前日にお知らせを送ります。止めたいときは「お知らせ停止」と送ってください。`
+      : `${linked}前日のお知らせを送る時間を過ぎているため、今回のお知らせは届かないことがあります。日時をお確かめください。`,
   )
 }
 
